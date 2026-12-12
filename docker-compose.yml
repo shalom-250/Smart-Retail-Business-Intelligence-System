@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: srbis-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-srbis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-srbis_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-srbis}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/database/init-rls.sql:/docker-entrypoint-initdb.d/init-rls.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-srbis} -d ${POSTGRES_DB:-srbis}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: srbis-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: srbis-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-srbis_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-srbis_minio_password}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  ai-service:
+    build:
+      context: ./apps/ai-service
+      dockerfile: ../../infrastructure/docker/ai-service.Dockerfile
+    container_name: srbis-ai-service
+    ports:
+      - "8000:8000"
+    environment:
+      AI_SERVICE_PORT: 8000
+
+  api:
+    build:
+      context: .
+      dockerfile: ./infrastructure/docker/api.Dockerfile
+    container_name: srbis-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-srbis}:${POSTGRES_PASSWORD:-srbis_dev_password}@postgres:5432/${POSTGRES_DB:-srbis}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_SERVICE_URL: http://ai-service:8000
+      API_PORT: 4000
+    ports:
+      - "4000:4000"
+
+  web:
+    build:
+      context: .
+      dockerfile: ./infrastructure/docker/web.Dockerfile
+    container_name: srbis-web
+    depends_on:
+      - api
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+      NEXT_PUBLIC_DEFAULT_CURRENCY: RWF
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
