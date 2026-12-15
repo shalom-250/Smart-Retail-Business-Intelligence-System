@@ -4,12 +4,13 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   CalendarClock,
-  Plus,
   Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { DEMO_BRANCHES, DEMO_PRODUCTS, ProductItem, formatRwf } from '@/lib/mock-data';
+import { useRole } from '@/components/auth/RoleProvider';
+import { DEMO_BRANCHES, formatRwf } from '@/lib/mock-data';
+import { useStore } from '@/lib/store';
 
 function isExpiringSoon(expiryDate: string | null): boolean {
   if (!expiryDate) return false;
@@ -20,14 +21,15 @@ function isExpiringSoon(expiryDate: string | null): boolean {
 }
 
 export default function InventoryPage() {
-  const [products, setProducts] = useState<ProductItem[]>(DEMO_PRODUCTS);
+  const { products, movements, adjustProductStock } = useStore();
+  const { roleDef } = useRole();
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [alertFilter, setAlertFilter] = useState('ALL');
 
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
   const [transferModalOpen, setTransferModalOpen] = useState(false);
-  const [selectedProductId, setSelectedProductId] = useState(DEMO_PRODUCTS[0].id);
+  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '');
   const [adjustDelta, setAdjustDelta] = useState<number>(5);
   const [adjustReason, setAdjustReason] = useState('Physical stock count reconciliation');
   const [transferToBranch, setTransferToBranch] = useState(DEMO_BRANCHES[1].code);
@@ -54,24 +56,26 @@ export default function InventoryPage() {
 
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
-    setProducts((prev) =>
-      prev.map((p) =>
-        p.id === selectedProductId ? { ...p, stock: Math.max(0, p.stock + adjustDelta) } : p,
-      ),
+    adjustProductStock(
+      selectedProductId,
+      adjustDelta,
+      adjustReason,
+      `${roleDef.personaName} (${roleDef.shortTitle})`,
     );
     setAdjustModalOpen(false);
-    setToastMsg(`Stock adjustment submitted (${adjustDelta >= 0 ? '+' : ''}${adjustDelta}) — Reason: ${adjustReason}`);
+    setToastMsg(`Stock adjustment recorded (${adjustDelta >= 0 ? '+' : ''}${adjustDelta}) — Reason: ${adjustReason}`);
   };
 
   const handleTransferSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setProducts((prev) =>
-      prev.map((p) =>
-        p.id === selectedProductId ? { ...p, stock: Math.max(0, p.stock - transferQty) } : p,
-      ),
+    adjustProductStock(
+      selectedProductId,
+      -transferQty,
+      `Transfer to ${transferToBranch}`,
+      `${roleDef.personaName} (${roleDef.shortTitle})`,
     );
     setTransferModalOpen(false);
-    setToastMsg(`Branch transfer initiated: ${transferQty} units → ${transferToBranch} (Pending receipt confirmation)`);
+    setToastMsg(`Branch transfer initiated: ${transferQty} units → ${transferToBranch}`);
   };
 
   return (
@@ -98,17 +102,10 @@ export default function InventoryPage() {
           <button
             type="button"
             onClick={() => setTransferModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
             Branch Transfer
-          </button>
-          <button
-            type="button"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Product
           </button>
         </div>
       </div>
@@ -243,6 +240,63 @@ export default function InventoryPage() {
                   </tr>
                 );
               })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Stock Activity Ledger (POS Sales & Adjustments) */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="mb-4">
+          <h2 className="text-base font-bold text-slate-900">
+            Stock Activity Ledger (POS Sales & Movements)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Every barcode scan completed at POS automatically logs stock leaving inventory with receipt reference
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-100 text-slate-500">
+                <th className="py-2.5 pr-4">Time</th>
+                <th className="py-2.5 pr-4">Type</th>
+                <th className="py-2.5 pr-4">Product & Barcode</th>
+                <th className="py-2.5 pr-4">Qty Change</th>
+                <th className="py-2.5 pr-4">Reference</th>
+                <th className="py-2.5">Performed By</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {movements.map((m) => (
+                <tr key={m.id}>
+                  <td className="py-2.5 pr-4 text-slate-500">{m.timestamp}</td>
+                  <td className="py-2.5 pr-4">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        m.type === 'SALE'
+                          ? 'bg-orange-50 text-orange-700'
+                          : 'bg-sky-50 text-sky-700'
+                      }`}
+                    >
+                      {m.type}
+                    </span>
+                  </td>
+                  <td className="py-2.5 pr-4">
+                    <div className="font-semibold text-slate-900">{m.productName}</div>
+                    <div className="font-mono text-[11px] text-slate-400">{m.barcode}</div>
+                  </td>
+                  <td
+                    className={`py-2.5 pr-4 font-bold ${
+                      m.quantityDelta < 0 ? 'text-rose-600' : 'text-emerald-600'
+                    }`}
+                  >
+                    {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta}
+                  </td>
+                  <td className="py-2.5 pr-4 font-mono text-slate-600">{m.reference}</td>
+                  <td className="py-2.5 text-slate-600">{m.performedBy}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

@@ -13,6 +13,7 @@ export interface ProductItem {
   id: string;
   sku: string;
   barcode: string;
+  codeType?: 'BARCODE' | 'QR';
   name: string;
   category: 'Food & Beverage' | 'Dairy' | 'Grains & Staples' | 'Household' | 'Personal Care';
   unit: string;

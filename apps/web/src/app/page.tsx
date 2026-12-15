@@ -160,8 +160,8 @@ export default function OwnerDashboardPage() {
           </div>
           <div className="mt-4 flex items-center justify-between text-xs">
             <span className="text-slate-400">Below reorder level</span>
-            <Link href="/inventory" className="font-semibold text-rose-600 hover:underline">
-              Review Stock →
+            <Link href="/ai" className="font-semibold text-rose-600 hover:underline">
+              View AI Alerts →
             </Link>
           </div>
         </div>

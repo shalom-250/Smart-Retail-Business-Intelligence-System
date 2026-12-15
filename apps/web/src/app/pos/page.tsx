@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Barcode,
+  Camera,
   CheckCircle2,
   CreditCard,
   Minus,
@@ -14,7 +15,10 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { DEMO_PRODUCTS, ProductItem, formatRwf } from '@/lib/mock-data';
+import { CameraScannerModal } from '@/components/pos/CameraScannerModal';
+import { ProductItem, formatRwf } from '@/lib/mock-data';
+import { useStore } from '@/lib/store';
+import { useRole } from '@/components/auth/RoleProvider';
 
 interface CartItem {
   product: ProductItem;
@@ -33,23 +37,23 @@ const CATEGORIES = [
 ] as const;
 
 export default function PosPage() {
+  const { products, recordPosSale } = useStore();
+  const { roleDef } = useRole();
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeFeedback, setBarcodeFeedback] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('All Items');
-  const [cart, setCart] = useState<CartItem[]>([
-    { product: DEMO_PRODUCTS[0], quantity: 2 },
-    { product: DEMO_PRODUCTS[1], quantity: 1 },
-  ]);
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [discountRwf, setDiscountRwf] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('CASH');
   const [amountPaid, setAmountPaid] = useState<string>('');
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [orderNumber, setOrderNumber] = useState('SRB-56892');
   const barcodeRef = useRef<HTMLInputElement>(null);
 
   const filteredProducts = useMemo(() => {
-    return DEMO_PRODUCTS.filter((p) => {
+    return products.filter((p) => {
       const matchesCat = activeCategory === 'All Items' || p.category === activeCategory;
       const q = searchQuery.toLowerCase();
       const matchesQuery =
@@ -59,7 +63,7 @@ export default function PosPage() {
         p.barcode.includes(q);
       return matchesCat && matchesQuery;
     });
-  }, [activeCategory, searchQuery]);
+  }, [products, activeCategory, searchQuery]);
 
   const addToCart = (product: ProductItem) => {
     if (product.stock <= 0) {
@@ -82,17 +86,23 @@ export default function PosPage() {
     setBarcodeFeedback(null);
   };
 
-  const handleBarcodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = barcodeInput.trim();
+  const processScannedCode = (rawCode: string) => {
+    const code = rawCode.trim();
     if (!code) return;
-    const found = DEMO_PRODUCTS.find((p) => p.barcode === code || p.sku.toLowerCase() === code.toLowerCase());
+    const found = products.find(
+      (p) => p.barcode === code || p.sku.toLowerCase() === code.toLowerCase(),
+    );
     if (!found) {
-      setBarcodeFeedback(`No product found for barcode "${code}"`);
+      setBarcodeFeedback(`No product found for code "${code}"`);
     } else {
       addToCart(found);
-      setBarcodeFeedback(`Scanned: ${found.name}`);
+      setBarcodeFeedback(`Scanned: ${found.name} — ${formatRwf(found.sellingPriceRwf)}`);
     }
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    processScannedCode(barcodeInput);
     setBarcodeInput('');
   };
 
@@ -126,6 +136,11 @@ export default function PosPage() {
       setBarcodeFeedback('Payment amount is less than total due.');
       return;
     }
+    recordPosSale(
+      cart.map((item) => ({ productId: item.product.id, quantity: item.quantity })),
+      orderNumber,
+      `${roleDef.personaName} (${roleDef.shortTitle})`,
+    );
     setReceiptModalOpen(true);
   };
 
@@ -187,27 +202,39 @@ export default function PosPage() {
               <Barcode className="h-6 w-6" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-slate-900">Scan Item Barcode</div>
+              <div className="text-sm font-semibold text-slate-900">
+                Scan Barcode or QR Code
+              </div>
               <div className="text-xs text-slate-500">
-                Focus field & scan USB barcode, or test:{' '}
-                <button
-                  type="button"
-                  onClick={() => addToCart(DEMO_PRODUCTS[0])}
-                  className="font-mono font-semibold text-orange-600 underline"
-                >
-                  6161100100011
-                </button>
+                Use camera, USB scanner, or type code manually. Test:{' '}
+                {products[0] && (
+                  <button
+                    type="button"
+                    onClick={() => addToCart(products[0])}
+                    className="font-mono font-semibold text-orange-600 underline"
+                  >
+                    {products[0].barcode}
+                  </button>
+                )}
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCameraModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Open Camera
+            </button>
             <input
               ref={barcodeRef}
               type="text"
               value={barcodeInput}
               onChange={(e) => setBarcodeInput(e.target.value)}
-              placeholder="Enter or scan barcode..."
-              className="w-52 rounded-xl border border-orange-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-orange-500"
+              placeholder="Type barcode or QR code..."
+              className="w-48 rounded-xl border border-orange-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-orange-500"
             />
             <button
               type="submit"
@@ -426,6 +453,13 @@ export default function PosPage() {
           </button>
         </div>
       </div>
+
+      <CameraScannerModal
+        open={cameraModalOpen}
+        products={products}
+        onClose={() => setCameraModalOpen(false)}
+        onDetected={processScannedCode}
+      />
 
       {/* Receipt Modal */}
       {receiptModalOpen && (
