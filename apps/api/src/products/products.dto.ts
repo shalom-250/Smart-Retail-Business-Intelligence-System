@@ -96,3 +96,18 @@ export class CreateProductDto {
   @Type(() => BranchStockAllocationDto)
   branchStocks: BranchStockAllocationDto[];
 }
+
+export class ScanCodeDto {
+  @ApiProperty({
+    example: '6161100100011',
+    description: 'Raw scanned Barcode or QR Code payload from webcam/USB scanner',
+  })
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @ApiPropertyOptional({ description: 'Optional branch UUID to check branch stock availability' })
+  @IsUUID()
+  @IsOptional()
+  branchId?: string;
+}

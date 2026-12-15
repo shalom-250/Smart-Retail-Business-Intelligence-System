@@ -5,7 +5,7 @@ import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-use
 import { Roles } from '../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { BranchStockAllocationDto, CreateProductDto } from './products.dto';
+import { BranchStockAllocationDto, CreateProductDto, ScanCodeDto } from './products.dto';
 import { ProductsService } from './products.service';
 
 @ApiTags('Products')
@@ -33,6 +33,14 @@ export class ProductsController {
     @Query('branchId') branchId?: string,
   ) {
     return this.productsService.findByBarcode(user, barcode, branchId);
+  }
+
+  @Post('scan')
+  @ApiOperation({
+    summary: 'Detect Barcode or QR code format from webcam/scanner and return matching product + branch stock',
+  })
+  scanCode(@CurrentUser() user: AuthenticatedUser, @Body() dto: ScanCodeDto) {
+    return this.productsService.scanCode(user, dto);
   }
 
   @Post()

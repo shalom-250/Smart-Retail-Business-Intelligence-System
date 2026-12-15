@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Keyboard, QrCode, X } from 'lucide-react';
+import { Camera, CameraOff, CheckCircle2, Keyboard, QrCode } from 'lucide-react';
 import { ProductItem } from '@/lib/mock-data';
 
 interface BarcodeDetectorLike {
@@ -14,22 +14,50 @@ declare global {
   }
 }
 
+function playPosBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 1320;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.09);
+  } catch {
+    // Ignore audio errors if blocked
+  }
+}
+
 export function CameraScannerModal({
   open,
   products,
+  lastScanStatus,
   onClose,
   onDetected,
 }: {
   open: boolean;
   products: ProductItem[];
+  lastScanStatus?: string | null;
   onClose: () => void;
-  onDetected: (code: string) => void;
+  onDetected: (code: string) => void | Promise<void>;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const onDetectedRef = useRef(onDetected);
+  onDetectedRef.current = onDetected;
+
+  const cooldownMapRef = useRef<Map<string, number>>(new Map());
+  const isProcessingRef = useRef(false);
+
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [detectorSupported, setDetectorSupported] = useState(true);
   const [manualCode, setManualCode] = useState('');
+  const [lastAutoCode, setLastAutoCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -40,6 +68,8 @@ export function CameraScannerModal({
 
     const startCamera = async () => {
       setCameraError(null);
+      setLastAutoCode(null);
+
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraError('Camera API is not available in this browser. Use manual entry below.');
         return;
@@ -67,18 +97,29 @@ export function CameraScannerModal({
           });
 
           intervalId = setInterval(async () => {
-            if (!videoRef.current || videoRef.current.readyState < 2) return;
+            if (!videoRef.current || videoRef.current.readyState < 2 || isProcessingRef.current) {
+              return;
+            }
             try {
               const results = await detector.detect(videoRef.current);
-              const raw = results.find((r) => r.rawValue)?.rawValue;
-              if (raw) {
-                onDetected(raw);
-                onClose();
-              }
+              const raw = results.find((r) => r.rawValue)?.rawValue?.trim();
+              if (!raw) return;
+
+              const now = Date.now();
+              const lastTime = cooldownMapRef.current.get(raw) ?? 0;
+              if (now - lastTime < 2200) return;
+
+              cooldownMapRef.current.set(raw, now);
+              isProcessingRef.current = true;
+              setLastAutoCode(raw);
+              playPosBeep();
+              await onDetectedRef.current(raw);
             } catch {
               // Ignore transient frame decode errors
+            } finally {
+              isProcessingRef.current = false;
             }
-          }, 250);
+          }, 200);
         } else {
           setDetectorSupported(false);
         }
@@ -100,17 +141,17 @@ export function CameraScannerModal({
       }
       setCameraActive(false);
     };
-  }, [open, onClose, onDetected]);
+  }, [open]);
 
   if (!open) return null;
 
-  const handleManualSubmit = (e: React.FormEvent) => {
+  const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = manualCode.trim();
     if (!trimmed) return;
-    onDetected(trimmed);
+    playPosBeep();
+    await onDetectedRef.current(trimmed);
     setManualCode('');
-    onClose();
   };
 
   return (
@@ -121,10 +162,10 @@ export function CameraScannerModal({
             <Camera className="h-5 w-5 text-orange-500" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Camera Scanner (Barcode & QR Code)
+                Auto Real-Time Scanner (Barcode & QR Code)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Point camera at a product barcode or QR code, or enter code manually
+                Hands-free: hold any barcode or QR code in front of the webcam — adds automatically to checkout
               </p>
             </div>
           </div>
@@ -132,24 +173,25 @@ export function CameraScannerModal({
             type="button"
             aria-label="Close camera scanner"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700"
+            className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
           >
-            <X className="h-4 w-4" />
+            Done
           </button>
         </div>
 
         {/* Live Camera Preview */}
         <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            className="h-56 w-full object-cover"
-          />
+          <video ref={videoRef} playsInline muted className="h-56 w-full object-cover" />
           {cameraActive && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="h-32 w-56 rounded-xl border-2 border-orange-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]" />
-            </div>
+            <>
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="h-32 w-56 rounded-xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]" />
+              </div>
+              <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-600/90 px-2.5 py-1 text-[10px] font-bold text-white">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                AUTO-SCANNING LIVE
+              </div>
+            </>
           )}
           {!cameraActive && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center text-xs text-slate-300">
@@ -159,10 +201,17 @@ export function CameraScannerModal({
           )}
         </div>
 
+        {(lastAutoCode || lastScanStatus) && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{lastScanStatus ?? `Detected code: ${lastAutoCode}`}</span>
+          </div>
+        )}
+
         {cameraActive && !detectorSupported && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
             Live camera is open, but automatic BarcodeDetector is not supported in this browser.
-            Please type the barcode/QR code manually below (or use Chrome/Edge for auto-scan).
+            Use Chrome or Edge for hands-free webcam decoding, or type the code below.
           </div>
         )}
 
@@ -201,8 +250,8 @@ export function CameraScannerModal({
                 key={p.id}
                 type="button"
                 onClick={() => {
-                  onDetected(p.barcode);
-                  onClose();
+                  playPosBeep();
+                  onDetectedRef.current(p.barcode);
                 }}
                 className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-orange-50 hover:text-orange-700"
               >

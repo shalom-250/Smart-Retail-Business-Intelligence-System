@@ -138,8 +138,8 @@ export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
     label: 'Cashier',
     shortTitle: 'Cashier',
     personaName: 'Aline Uwimana',
-    demoEmail: 'cashier.kgl@kigalifresh.rw',
-    assignedBranch: 'Kigali City Branch (KGL-01)',
+    demoEmail: 'cashier.remera@kigalifresh.rw',
+    assignedBranch: 'Remera Branch (REM-01)',
     defaultRoute: '/pos',
     allowedRoutes: ['/pos', '/pos/sales', '/pos/shift', '/pos/returns', '/pos/lookup'],
     navItems: [

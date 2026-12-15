@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   Camera,
@@ -15,10 +15,11 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { useRole } from '@/components/auth/RoleProvider';
 import { CameraScannerModal } from '@/components/pos/CameraScannerModal';
+import { apiFetch } from '@/lib/api-client';
 import { ProductItem, formatRwf } from '@/lib/mock-data';
 import { useStore } from '@/lib/store';
-import { useRole } from '@/components/auth/RoleProvider';
 
 interface CartItem {
   product: ProductItem;
@@ -26,6 +27,32 @@ interface CartItem {
 }
 
 type PaymentMethodType = 'CASH' | 'MOBILE_MONEY' | 'BANK';
+
+interface BackendProductDto {
+  id: string;
+  sku: string;
+  barcode: string | null;
+  name: string;
+  unit: string;
+  costPriceRwf: string | number;
+  sellingPriceRwf: string | number;
+  reorderLevel: number;
+  stocks?: Array<{ branchId: string; quantity: number }>;
+}
+
+interface ScanApiResponse {
+  detectedFormat: 'QR_CODE' | 'EAN_13' | 'CODE_128';
+  rawCode: string;
+  normalizedCode: string;
+  branchStockQty: number;
+  product: BackendProductDto;
+}
+
+interface SaleApiResponse {
+  id: string;
+  receiptNumber: string;
+  totalRwf: string | number;
+}
 
 const CATEGORIES = [
   'All Items',
@@ -36,9 +63,36 @@ const CATEGORIES = [
   'Personal Care',
 ] as const;
 
+function mapBackendProduct(p: BackendProductDto, branchId?: string | null): ProductItem {
+  const stockQty = branchId
+    ? (p.stocks?.find((s) => s.branchId === branchId)?.quantity ?? p.stocks?.[0]?.quantity ?? 0)
+    : (p.stocks?.reduce((sum, s) => sum + s.quantity, 0) ?? 0);
+  const code = p.barcode ?? p.sku;
+  return {
+    id: p.id,
+    sku: p.sku,
+    barcode: code,
+    codeType: code.startsWith('SRBIS-QR-') ? 'QR' : 'BARCODE',
+    name: p.name,
+    category: 'Grains & Staples',
+    unit: p.unit,
+    costPriceRwf: Number(p.costPriceRwf),
+    sellingPriceRwf: Number(p.sellingPriceRwf),
+    stock: stockQty,
+    incoming: 0,
+    reorderLevel: p.reorderLevel,
+    expiryDate: null,
+    branchCode: 'REM-01',
+    monthlyRevenueRwf: 0,
+    lastLowDate: 'Dec 15, 2026',
+  };
+}
+
 export default function PosPage() {
-  const { products, recordPosSale } = useStore();
-  const { roleDef } = useRole();
+  const { products: storeProducts, recordPosSale } = useStore();
+  const { roleDef, apiSession } = useRole();
+
+  const [backendProducts, setBackendProducts] = useState<ProductItem[] | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeFeedback, setBarcodeFeedback] = useState<string | null>(null);
@@ -50,10 +104,31 @@ export default function PosPage() {
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [orderNumber, setOrderNumber] = useState('SRB-56892');
+  const [submittingSale, setSubmittingSale] = useState(false);
   const barcodeRef = useRef<HTMLInputElement>(null);
 
+  const loadProducts = async () => {
+    if (!apiSession?.accessToken) return;
+    try {
+      const branchQuery = apiSession.user.branchId
+        ? `?branchId=${apiSession.user.branchId}`
+        : '';
+      const list = await apiFetch<BackendProductDto[]>(`/products${branchQuery}`);
+      setBackendProducts(list.map((p) => mapBackendProduct(p, apiSession.user.branchId)));
+    } catch {
+      // Fallback to local store
+    }
+  };
+
+  useEffect(() => {
+    loadProducts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiSession?.accessToken]);
+
+  const activeProducts = backendProducts ?? storeProducts;
+
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    return activeProducts.filter((p) => {
       const matchesCat = activeCategory === 'All Items' || p.category === activeCategory;
       const q = searchQuery.toLowerCase();
       const matchesQuery =
@@ -63,7 +138,7 @@ export default function PosPage() {
         p.barcode.includes(q);
       return matchesCat && matchesQuery;
     });
-  }, [products, activeCategory, searchQuery]);
+  }, [activeProducts, activeCategory, searchQuery]);
 
   const addToCart = (product: ProductItem) => {
     if (product.stock <= 0) {
@@ -83,13 +158,37 @@ export default function PosPage() {
       }
       return [...prev, { product, quantity: 1 }];
     });
-    setBarcodeFeedback(null);
   };
 
-  const processScannedCode = (rawCode: string) => {
+  const processScannedCode = async (rawCode: string) => {
     const code = rawCode.trim();
     if (!code) return;
-    const found = products.find(
+
+    if (apiSession?.accessToken) {
+      try {
+        const res = await apiFetch<ScanApiResponse>('/products/scan', {
+          method: 'POST',
+          body: JSON.stringify({
+            code,
+            branchId: apiSession.user.branchId ?? undefined,
+          }),
+        });
+        const mapped = mapBackendProduct(res.product, apiSession.user.branchId);
+        mapped.stock = res.branchStockQty;
+        addToCart(mapped);
+        setBarcodeFeedback(
+          `Backend detected ${res.detectedFormat}: ${mapped.name} — ${formatRwf(mapped.sellingPriceRwf)} (Stock: ${res.branchStockQty})`,
+        );
+        return;
+      } catch (err) {
+        setBarcodeFeedback(
+          err instanceof Error ? err.message : `No product found for "${code}"`,
+        );
+        return;
+      }
+    }
+
+    const found = activeProducts.find(
       (p) => p.barcode === code || p.sku.toLowerCase() === code.toLowerCase(),
     );
     if (!found) {
@@ -130,12 +229,38 @@ export default function PosPage() {
   const paidNum = Number(amountPaid) || totalDue;
   const changeRwf = Math.max(0, paidNum - totalDue);
 
-  const handleCompleteSale = () => {
+  const handleCompleteSale = async () => {
     if (cart.length === 0) return;
     if (paidNum < totalDue) {
       setBarcodeFeedback('Payment amount is less than total due.');
       return;
     }
+
+    if (apiSession?.accessToken && apiSession.user.branchId) {
+      setSubmittingSale(true);
+      try {
+        const sale = await apiFetch<SaleApiResponse>('/pos/sales', {
+          method: 'POST',
+          body: JSON.stringify({
+            branchId: apiSession.user.branchId,
+            idempotencyKey: `pos-${orderNumber}-${Date.now()}`,
+            items: cart.map((c) => ({ productId: c.product.id, quantity: c.quantity })),
+            discountRwf: safeDiscount,
+            paymentMethod,
+            amountPaidRwf: paidNum,
+          }),
+        });
+        setOrderNumber(sale.receiptNumber);
+        await loadProducts();
+        setReceiptModalOpen(true);
+      } catch (err) {
+        setBarcodeFeedback(err instanceof Error ? err.message : 'Checkout failed');
+      } finally {
+        setSubmittingSale(false);
+      }
+      return;
+    }
+
     recordPosSale(
       cart.map((item) => ({ productId: item.product.id, quantity: item.quantity })),
       orderNumber,
@@ -155,12 +280,18 @@ export default function PosPage() {
 
   return (
     <div className="mx-auto grid max-w-7xl gap-6 lg:grid-cols-12">
-      {/* Left: Catalog & Barcode Scanner */}
+      {/* Left: Catalog & Barcode/QR Scanner */}
       <div className="space-y-5 lg:col-span-8">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">POS Terminal · Kigali City Branch</h1>
-            <p className="text-xs text-slate-500">Location ID: KGL-01 · USB HID Scanner Ready</p>
+            <h1 className="text-lg font-bold text-slate-900">
+              POS Terminal · {roleDef.assignedBranch ?? 'Branch POS'}
+            </h1>
+            <p className="text-xs text-slate-500">
+              {apiSession?.accessToken
+                ? 'Connected to NestJS Backend + PostgreSQL Stock Ledger'
+                : 'Demo Mode · Webcam & USB Scanner Ready'}
+            </p>
           </div>
           <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
             <Search className="h-4 w-4 text-slate-400" />
@@ -192,7 +323,7 @@ export default function PosPage() {
           ))}
         </div>
 
-        {/* Barcode Scanner Bar */}
+        {/* Barcode / QR Scanner Bar */}
         <form
           onSubmit={handleBarcodeSubmit}
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-dashed border-orange-300 bg-orange-50/50 p-4"
@@ -202,19 +333,21 @@ export default function PosPage() {
               <Barcode className="h-6 w-6" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-slate-900">
-                Scan Barcode or QR Code
-              </div>
+              <div className="text-sm font-semibold text-slate-900">Scan Barcode or QR Code</div>
               <div className="text-xs text-slate-500">
-                Use camera, USB scanner, or type code manually. Test:{' '}
-                {products[0] && (
-                  <button
-                    type="button"
-                    onClick={() => addToCart(products[0])}
-                    className="font-mono font-semibold text-orange-600 underline"
-                  >
-                    {products[0].barcode}
-                  </button>
+                Open webcam, use USB scanner, or type code manually.
+                {activeProducts[0] && (
+                  <>
+                    {' '}
+                    Test:{' '}
+                    <button
+                      type="button"
+                      onClick={() => processScannedCode(activeProducts[0].barcode)}
+                      className="font-mono font-semibold text-orange-600 underline"
+                    >
+                      {activeProducts[0].barcode}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -285,7 +418,7 @@ export default function PosPage() {
                   <div className="mt-2 line-clamp-2 text-sm font-semibold text-slate-900">
                     {product.name}
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-400">{product.category}</div>
+                  <div className="mt-1 font-mono text-[10px] text-slate-400">{product.barcode}</div>
                 </div>
                 <div className="mt-4 text-sm font-bold text-orange-600">
                   {formatRwf(product.sellingPriceRwf)}
@@ -313,11 +446,10 @@ export default function PosPage() {
             </button>
           </div>
 
-          {/* Cart Items */}
           <div className="mt-4 max-h-72 space-y-3 overflow-y-auto pr-1">
             {cart.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-400">
-                Cart is empty. Scan a barcode or click a product to add.
+                Cart is empty. Open camera or scan a barcode/QR to add items.
               </div>
             ) : (
               cart.map((item) => (
@@ -369,7 +501,6 @@ export default function PosPage() {
           </div>
         </div>
 
-        {/* Payment & Totals */}
         <div className="mt-5 space-y-4 border-t border-slate-100 pt-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -445,23 +576,23 @@ export default function PosPage() {
 
           <button
             type="button"
-            disabled={cart.length === 0}
+            disabled={cart.length === 0 || submittingSale}
             onClick={handleCompleteSale}
             className="w-full rounded-xl bg-orange-500 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Pay Now · {formatRwf(totalDue)}
+            {submittingSale ? 'Processing Sale...' : `Pay Now · ${formatRwf(totalDue)}`}
           </button>
         </div>
       </div>
 
       <CameraScannerModal
         open={cameraModalOpen}
-        products={products}
+        products={activeProducts}
+        lastScanStatus={barcodeFeedback}
         onClose={() => setCameraModalOpen(false)}
         onDetected={processScannedCode}
       />
 
-      {/* Receipt Modal */}
       {receiptModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
@@ -483,10 +614,10 @@ export default function PosPage() {
             <div className="mt-4 space-y-3 font-mono text-xs text-slate-700">
               <div className="text-center">
                 <div className="text-sm font-bold text-slate-900">KIGALI FRESH SUPERMARKET</div>
-                <div>Kigali City Branch (KGL-01)</div>
+                <div>{roleDef.assignedBranch ?? 'Branch POS'}</div>
                 <div>Receipt: #{orderNumber} · Method: {paymentMethod}</div>
               </div>
-              <div className="border-y border-dashed border-slate-300 py-2 space-y-1">
+              <div className="space-y-1 border-y border-dashed border-slate-300 py-2">
                 {cart.map((item) => (
                   <div key={item.product.id} className="flex justify-between">
                     <span>

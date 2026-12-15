@@ -7,7 +7,7 @@ import {
 import { StockMovementType } from '@prisma/client';
 import { AuthenticatedUser } from '../common/decorators/current-user.decorator';
 import { PrismaService } from '../prisma/prisma.service';
-import { BranchStockAllocationDto, CodeType, CreateProductDto } from './products.dto';
+import { BranchStockAllocationDto, CodeType, CreateProductDto, ScanCodeDto } from './products.dto';
 
 @Injectable()
 export class ProductsService {
@@ -73,6 +73,67 @@ export class ProductsService {
       throw new NotFoundException(`No active product found for code ${barcode}`);
     }
     return product;
+  }
+
+  private detectCodeFormat(raw: string): {
+    detectedFormat: 'QR_CODE' | 'EAN_13' | 'CODE_128';
+    normalizedCode: string;
+  } {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('SRBIS-QR-') || trimmed.startsWith('{') || trimmed.includes('://')) {
+      let normalized = trimmed;
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as { code?: string; barcode?: string; sku?: string };
+          normalized = parsed.code ?? parsed.barcode ?? parsed.sku ?? trimmed;
+        } catch {
+          // Keep raw trimmed string
+        }
+      }
+      return { detectedFormat: 'QR_CODE', normalizedCode: normalized };
+    }
+    if (/^\d{13}$/.test(trimmed)) {
+      return { detectedFormat: 'EAN_13', normalizedCode: trimmed };
+    }
+    return { detectedFormat: 'CODE_128', normalizedCode: trimmed };
+  }
+
+  async scanCode(actor: AuthenticatedUser, dto: ScanCodeDto) {
+    const { detectedFormat, normalizedCode } = this.detectCodeFormat(dto.code);
+    const targetBranchId = dto.branchId ?? actor.branchId ?? undefined;
+
+    const product = await this.prisma.product.findFirst({
+      where: {
+        tenantId: actor.tenantId,
+        isActive: true,
+        OR: [{ barcode: normalizedCode }, { sku: normalizedCode }],
+      },
+      include: {
+        category: true,
+        stocks: {
+          where: targetBranchId ? { branchId: targetBranchId } : undefined,
+          include: { branch: { select: { id: true, name: true, code: true } } },
+        },
+      },
+    });
+
+    if (!product) {
+      throw new NotFoundException(
+        `No active product matched ${detectedFormat} "${normalizedCode}"`,
+      );
+    }
+
+    const branchStockQty = targetBranchId
+      ? (product.stocks[0]?.quantity ?? 0)
+      : product.stocks.reduce((sum, s) => sum + s.quantity, 0);
+
+    return {
+      detectedFormat,
+      rawCode: dto.code,
+      normalizedCode,
+      branchStockQty,
+      product,
+    };
   }
 
   async createWithBranchStocks(actor: AuthenticatedUser, dto: CreateProductDto) {

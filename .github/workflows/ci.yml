@@ -13,12 +13,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
-          version: 9.15.0
+          version: 11.15.1
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @srbis/api prisma:generate
       - run: pnpm typecheck
 
   ai-service-tests:
@@ -29,4 +30,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r apps/ai-service/requirements.txt
-      - run: pytest apps/ai-service/tests
+      - working-directory: apps/ai-service
+        run: pytest tests

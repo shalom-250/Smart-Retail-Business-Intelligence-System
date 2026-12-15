@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-srbis_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-srbis}
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infrastructure/database/init-rls.sql:/docker-entrypoint-initdb.d/init-rls.sql:ro
